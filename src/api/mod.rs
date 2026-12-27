@@ -976,6 +976,8 @@ struct CiphersPostReq {
     data: CipherData,
 }
 
+// TODO: The server replaces the whole cipher with this, so whatever is missing here may be lost.
+// Passkeys (login.fido2Credentials) and the favorite flag aren't stored in the db yet.
 #[derive(Serialize, Debug)]
 struct CiphersPutReq {
     #[serde(rename = "type")]
@@ -991,6 +993,9 @@ struct CiphersPutReq {
     fields: Vec<CipherDynamicField>,
     #[serde(rename = "passwordHistory")]
     password_history: Vec<CipherHistoryEntry>,
+    // these have to be sent back, or the server will reset them
+    key: Option<String>,
+    reprompt: CipherRepromptType,
 }
 
 impl From<Entry> for CiphersPutReq {
@@ -1004,6 +1009,8 @@ impl From<Entry> for CiphersPutReq {
             data: value.data.into(),
             fields: value.fields.into_iter().map(|f| f.into()).collect(),
             password_history: value.history.into_iter().map(|he| he.into()).collect(),
+            key: value.key,
+            reprompt: value.master_password_reprompt,
         }
     }
 }
@@ -1020,4 +1027,31 @@ struct FoldersResData {
 struct FoldersRes {
     #[serde(rename = "Data", alias = "data")]
     data: Vec<FoldersResData>,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_edit_keeps_key_and_reprompt() {
+        let entry = Entry {
+            id: "id".to_string(),
+            org_id: None,
+            folder: None,
+            folder_id: None,
+            name: "name".to_string(),
+            data: EntryData::SecureNote,
+            fields: vec![],
+            notes: None,
+            history: vec![],
+            key: Some("entry key".to_string()),
+            master_password_reprompt: CipherRepromptType::Password,
+        };
+
+        let req = serde_json::to_value(CiphersPutReq::from(entry)).unwrap();
+
+        assert_eq!(req["key"], "entry key");
+        assert_eq!(req["reprompt"], 1);
+    }
 }

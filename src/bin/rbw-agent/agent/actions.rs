@@ -1014,6 +1014,31 @@ impl Agent {
     }
 }
 
+/// Returns the keys that protect the fields of `entry`: its own key if it has one, otherwise the
+/// key of its organization or the user's.
+fn entry_keys(
+    priv_key: &Arc<rbw::locked::Keys>,
+    org_keys: &HashMap<String, Arc<rbw::locked::Keys>>,
+    entry: Option<&rbw::db::Entry>,
+) -> rbw::error::Result<Arc<rbw::locked::Keys>> {
+    let keys = match entry.and_then(|e| e.org_id.as_deref()) {
+        Some(org_id) => org_keys
+            .get(org_id)
+            .ok_or(Error::UnavailableDbSessionParameters("org key"))?,
+        None => priv_key,
+    };
+
+    match entry.and_then(|e| e.key.as_deref()) {
+        Some(entry_key) => {
+            let cs = rbw::cipherstring::CipherString::new(entry_key)?;
+            Ok(Arc::new(rbw::locked::Keys::new(
+                cs.decrypt_locked_symmetric(keys)?,
+            )))
+        }
+        None => Ok(keys.clone()),
+    }
+}
+
 struct LocalDecrypter {
     priv_key: Arc<rbw::locked::Keys>,
     org_keys: HashMap<String, Arc<rbw::locked::Keys>>,
@@ -1025,24 +1050,9 @@ impl rbw::db::Decrypter for LocalDecrypter {
         entry: Option<&rbw::db::Entry>,
         field: &str,
     ) -> rbw::error::Result<String> {
-        let keys = match entry.and_then(|e| e.org_id.as_deref()) {
-            Some(org_id) => self
-                .org_keys
-                .get(org_id)
-                .ok_or_else(|| rbw::error::Error::UnavailableDbSessionParameters("org key"))?,
-            None => &self.priv_key,
-        };
-        let entry_key = entry
-            .and_then(|e| e.key.as_deref())
-            .map(|ek| {
-                let cs = rbw::cipherstring::CipherString::new(ek)?;
-                Ok::<_, rbw::error::Error>(rbw::locked::Keys::new(
-                    cs.decrypt_locked_symmetric(keys.as_ref())?,
-                ))
-            })
-            .transpose()?;
+        let keys = entry_keys(&self.priv_key, &self.org_keys, entry)?;
         let cs = rbw::cipherstring::CipherString::new(field)?;
-        let plaintext = cs.decrypt_symmetric(keys.as_ref(), entry_key.as_ref())?;
+        let plaintext = cs.decrypt_symmetric(&keys, None)?;
         String::from_utf8(plaintext).map_err(|e| rbw::error::Error::Utf8Error {
             source: e.utf8_error(),
         })
@@ -1060,15 +1070,8 @@ impl rbw::db::Encrypter for LocalEncrypter {
         entry: Option<&rbw::db::Entry>,
         field: &str,
     ) -> rbw::error::Result<String> {
-        let keys = match entry.and_then(|e| e.org_id.as_deref()) {
-            Some(org_id) => self
-                .org_keys
-                .get(org_id)
-                .ok_or_else(|| rbw::error::Error::UnavailableDbSessionParameters("org key"))?,
-            None => &self.priv_key,
-        };
-        let cs =
-            rbw::cipherstring::CipherString::encrypt_symmetric(keys.as_ref(), field.as_bytes())?;
+        let keys = entry_keys(&self.priv_key, &self.org_keys, entry)?;
+        let cs = rbw::cipherstring::CipherString::encrypt_symmetric(&keys, field.as_bytes())?;
         Ok(cs.to_string())
     }
 }
@@ -1077,4 +1080,72 @@ async fn respond_ack(sock: &mut crate::sock::Sock) -> anyhow::Result<()> {
     sock.send(&rbw::protocol::Response::Ack).await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use rbw::{
+        cipherstring::CipherString,
+        locked::{Keys, LockedVec},
+    };
+
+    fn keys(b: u8) -> Keys {
+        Keys::new(LockedVec::from_slice(&[b; 64]))
+    }
+
+    /// Encrypts with LocalEncrypter, then checks that the result is readable by LocalDecrypter and
+    /// was encrypted with exactly the `expected` keys.
+    #[track_caller]
+    fn check(org_id: Option<&str>, key: Option<String>, expected: &Keys) {
+        let entry = rbw::db::Entry {
+            id: "id".to_string(),
+            org_id: org_id.map(ToString::to_string),
+            folder: None,
+            folder_id: None,
+            name: String::new(),
+            data: EntryData::SecureNote,
+            fields: vec![],
+            notes: None,
+            history: vec![],
+            key,
+            master_password_reprompt: rbw::api::CipherRepromptType::None,
+        };
+        let priv_key = Arc::new(keys(1));
+        let org_keys = HashMap::from([("org".to_string(), Arc::new(keys(2)))]);
+        let mut enc = LocalEncrypter {
+            priv_key: priv_key.clone(),
+            org_keys: org_keys.clone(),
+        };
+        let mut dec = LocalDecrypter { priv_key, org_keys };
+
+        let field = enc.encrypt_field(Some(&entry), "secret").unwrap();
+
+        assert_eq!(dec.decrypt_field(Some(&entry), &field).unwrap(), "secret");
+        let plaintext = CipherString::new(&field)
+            .unwrap()
+            .decrypt_symmetric(expected, None)
+            .unwrap();
+        assert_eq!(plaintext, b"secret");
+    }
+
+    fn wrap_entry_key(wrapping: &Keys) -> Option<String> {
+        Some(
+            CipherString::encrypt_symmetric(wrapping, &[3; 64])
+                .unwrap()
+                .to_string(),
+        )
+    }
+
+    #[test]
+    fn test_encrypt_without_entry_key() {
+        check(None, None, &keys(1));
+        check(Some("org"), None, &keys(2));
+    }
+
+    #[test]
+    fn test_encrypt_with_entry_key() {
+        check(None, wrap_entry_key(&keys(1)), &keys(3));
+        check(Some("org"), wrap_entry_key(&keys(2)), &keys(3));
+    }
 }
