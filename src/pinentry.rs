@@ -127,7 +127,8 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Pinentry<R, W> {
             let line_str = line.as_str()?;
 
             if line_str.starts_with("OK") {
-                return Ok(line);
+                // no data line, for example when the user submitted nothing
+                return Ok(LockedVec::new());
             } else if let Some(err) = line_str.strip_prefix("ERR ") {
                 let mut split = err.splitn(2, ' ');
                 let code = split.next();
@@ -374,5 +375,24 @@ mod tests {
     async fn test_secure_read_line() {
         let x = secure_read_line(&mut Cursor::new("ciao\n")).await.unwrap();
         assert_eq!(x.as_str().unwrap(), "ciao");
+    }
+
+    #[tokio::test]
+    async fn getpin_responses() {
+        for (response, expected) in [
+            ("OK\n", ""),
+            ("D \nOK\n", ""),
+            ("S PASSWORD_FROM_CACHE\nOK\n", ""),
+            ("D OK\nOK\n", "OK"),
+            ("D a%25b\nOK\n", "a%b"),
+        ] {
+            let mut pinentry = Pinentry {
+                child: None,
+                reader: Cursor::new(response),
+                writer: Vec::new(),
+            };
+            let pin = pinentry.command("GETPIN").await.unwrap();
+            assert_eq!(pin.as_str().unwrap(), expected, "{response:?}");
+        }
     }
 }
