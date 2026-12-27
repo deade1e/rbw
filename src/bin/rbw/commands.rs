@@ -434,6 +434,16 @@ fn edited_fields(original: &str, edited: &str) -> (Option<String>, Option<String
     (changed(orig_password, password), changed(orig_notes, notes))
 }
 
+/// Like edited_fields, for entries without a password, where the first line belongs to the notes.
+fn edited_notes(original: &str, edited: &str) -> Option<String> {
+    if edited.is_empty() {
+        return None;
+    }
+
+    // prepend a blank line to be parsed as the password
+    edited_fields(&format!("\n{original}"), &format!("\n{edited}")).1
+}
+
 const HELP_PW: &str = r"
 # The first line of this file will be the password, and the remainder of the
 # file (after any blank lines after the password) will be stored as a note.
@@ -520,15 +530,16 @@ pub async fn edit(
 
     // NOTE: Editing, previously, was limited to Login and SecureNote types. Now it's not limited
     // anymore. This behavior is not 100% backwards compatible, but it's hardly noticeable
-    let (contents, help) = if let EntryData::Login { password, .. } = &entry.data {
+    let (password, notes) = if let EntryData::Login { password, .. } = &entry.data {
         let dec_password = password.clone().unwrap_or_default();
+        let contents = format!("{dec_password}\n{dec_notes}");
 
-        (format!("{dec_password}\n{dec_notes}"), HELP_PW)
+        edited_fields(&contents, &rbw::edit::edit(&contents, HELP_PW)?)
     } else {
-        (dec_notes, HELP_NOTES)
-    };
+        let edited = rbw::edit::edit(&dec_notes, HELP_NOTES)?;
 
-    let (password, notes) = edited_fields(&contents, &rbw::edit::edit(&contents, help)?);
+        (None, edited_notes(&dec_notes, &edited))
+    };
 
     crate::actions::edit(
         rbw::protocol::FindArgs {
@@ -702,12 +713,19 @@ mod test {
     }
 
     #[test]
-    fn test_edited_fields_only_notes() {
+    fn test_edited_notes() {
         let original = "\nsome notes\n";
+        let check = |edited: &str, notes: Option<&str>| {
+            assert_eq!(edited_notes(original, edited).as_deref(), notes);
+        };
 
-        check(original, &format!("{original}{HELP_NOTES}"), None, None);
-        check(original, HELP_NOTES, None, Some(""));
-        check(original, "\nother\n", None, Some("other"));
+        check(&format!("{original}{HELP_NOTES}"), None);
+        check(HELP_NOTES, Some(""));
+        check("\nother\n", Some("other"));
+        check("first\nsecond\n", Some("first\nsecond"));
+        check(&format!("first{original}"), Some("first\nsome notes"));
+        check("some notes\n", None);
+        check("", None);
     }
 
     #[test]
