@@ -607,7 +607,7 @@ struct CipherSshKey {
     private_key: Option<String>,
     #[serde(rename = "PublicKey", alias = "publicKey")]
     public_key: Option<String>,
-    #[serde(rename = "Fingerprint", alias = "keyFingerprint")]
+    #[serde(rename = "keyFingerprint", alias = "Fingerprint")]
     fingerprint: Option<String>,
 }
 
@@ -675,7 +675,7 @@ struct CipherData {
     identity: Option<CipherIdentity>,
     #[serde(rename = "secureNote")]
     secure_note: Option<CipherSecureNote>,
-    #[serde(alias = "SshKey", alias = "sshKey")]
+    #[serde(rename = "sshKey", alias = "SshKey")]
     ssh_key: Option<CipherSshKey>,
 }
 
@@ -1014,7 +1014,7 @@ fn entry_data_type(data: &EntryData) -> u32 {
         EntryData::Card { .. } => 3,
         EntryData::Identity { .. } => 4,
         EntryData::SecureNote => 2,
-        EntryData::SshKey { .. } => unreachable!(), // TODO: Fix me
+        EntryData::SshKey { .. } => 5,
     }
 }
 
@@ -1173,5 +1173,25 @@ mod test {
         assert_eq!(req["identity"]["FirstName"], "first");
         assert_eq!(req["identity"]["company"], "company");
         assert_eq!(req["favorite"], false);
+    }
+
+    #[test]
+    fn test_edit_ssh_key() {
+        let ssh_key = serde_json::json!({
+            "privateKey": "private",
+            "publicKey": "public",
+            "keyFingerprint": "fingerprint",
+        });
+        let req = roundtrip(serde_json::json!({
+            "id": "id",
+            "name": "name",
+            "reprompt": 0,
+            "sshKey": ssh_key,
+        }));
+
+        assert_eq!(req["type"], 5);
+        assert_eq!(req["sshKey"]["PrivateKey"], "private");
+        assert_eq!(req["sshKey"]["PublicKey"], "public");
+        assert_eq!(req["sshKey"]["keyFingerprint"], "fingerprint");
     }
 }
