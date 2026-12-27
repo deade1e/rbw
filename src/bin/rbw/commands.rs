@@ -111,6 +111,9 @@ pub fn config_unset(key: &str) -> anyhow::Result<()> {
         "lock_timeout" => {
             config.lock_timeout = rbw::config::default_lock_timeout();
         }
+        "sync_interval" => {
+            config.sync_interval = rbw::config::default_sync_interval();
+        }
         "pinentry" => config.pinentry = rbw::config::default_pinentry(),
         "confirm_ssh" => config.confirm_ssh = rbw::config::default_confirm_ssh(),
         _ => return Err(anyhow::anyhow!("invalid config key: {key}")),
