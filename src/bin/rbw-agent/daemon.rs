@@ -28,6 +28,9 @@ pub fn daemonize(no_daemonize: bool) -> anyhow::Result<Option<StartupAck>> {
             rustix::fs::FlockOperation::NonBlockingLockExclusive,
         )
         .context("failed to lock pid file")?;
+        // only once we have the lock, so that we never empty the pidfile of an
+        // agent that is still running
+        pidfile.set_len(0).context("failed to truncate pid file")?;
         writeln!(pidfile, "{}", std::process::id()).context("failed to write pid file")?;
         // don't close the pidfile until the process exits, to ensure it
         // stays locked
