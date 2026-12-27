@@ -746,15 +746,16 @@ impl Agent {
         find: &rbw::protocol::FindArgs,
     ) -> anyhow::Result<()> {
         self.unlock_state(environment).await?;
-        let entry_id = {
+        let entry = {
             let guard = self.get_decrypted_entries().await;
             let decrypted_entries = guard
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("decrypted entries cache not initialized"))?;
-            rbw::search::find_entry(decrypted_entries, find)?.id
+            rbw::search::find_entry(decrypted_entries, find)?
         };
+        self.maybe_reprompt_password(environment, &entry).await?;
 
-        let entry_id = &entry_id;
+        let entry_id = &entry.id;
         self.with_access_token(|token| async move { rbw::actions::remove(&token, entry_id).await })
             .await?;
         self.sync(Some(sock)).await

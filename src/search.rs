@@ -134,17 +134,25 @@ impl From<&Entry> for SearchEntry {
             _ => vec![],
         };
 
-        let fields = entry
-            .fields
-            .iter()
-            .filter_map(|f| {
-                if f.ty == Some(crate::api::FieldType::Hidden) {
-                    None
-                } else {
-                    f.value.clone()
-                }
-            })
-            .collect();
+        // Search results are returned without asking for the master password, so entries that
+        // require it must not expose their contents here. This also keeps them from being guessed
+        // through search terms.
+        let (fields, notes) = if entry.master_password_reprompt() {
+            (vec![], None)
+        } else {
+            let fields = entry
+                .fields
+                .iter()
+                .filter_map(|f| {
+                    if f.ty == Some(crate::api::FieldType::Hidden) {
+                        None
+                    } else {
+                        f.value.clone()
+                    }
+                })
+                .collect();
+            (fields, entry.notes.clone())
+        };
 
         let entry_type = match &entry.data {
             crate::db::EntryData::Login { .. } => "Login",
@@ -163,7 +171,7 @@ impl From<&Entry> for SearchEntry {
             user,
             uris,
             fields,
-            notes: entry.notes.clone(),
+            notes,
         }
     }
 }
@@ -512,6 +520,32 @@ mod test {
             many_matches(entries, "1password", None, None, false),
             "1password"
         );
+    }
+
+    #[test]
+    fn test_search_reprompt() {
+        let (mut entry, _) = make_entry("github", Some("foo"), None, &[]);
+        entry.notes = Some("some notes".to_string());
+        entry.fields = vec![crate::db::DynamicField {
+            ty: Some(crate::api::FieldType::Text),
+            name: Some("field".to_string()),
+            value: Some("custom".to_string()),
+            linked_id: None,
+        }];
+
+        let search_entry = SearchEntry::from(&entry);
+        assert!(search_entry.search_match("notes", None));
+        assert!(search_entry.search_match("custom", None));
+
+        entry.master_password_reprompt = crate::api::CipherRepromptType::Password;
+
+        let search_entry = SearchEntry::from(&entry);
+        assert_eq!(search_entry.notes, None);
+        assert!(search_entry.fields.is_empty());
+        assert!(!search_entry.search_match("notes", None));
+        assert!(!search_entry.search_match("custom", None));
+        assert!(search_entry.search_match("github", None));
+        assert!(search_entry.search_match("foo", None));
     }
 
     #[test]
