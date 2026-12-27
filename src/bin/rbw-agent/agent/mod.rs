@@ -45,6 +45,11 @@ struct InnerAgent {
     pub clipboard: Mutex<Option<arboard::Clipboard>>,
 }
 
+// an interval of 0 disables the periodic sync
+fn next_sync_deadline(sync_interval: u64) -> Option<Instant> {
+    (sync_interval > 0).then(|| Instant::now() + Duration::from_secs(sync_interval))
+}
+
 #[derive(Clone)]
 pub struct Agent {
     inner: Arc<InnerAgent>,
@@ -54,13 +59,7 @@ impl Agent {
     pub async fn new(config: rbw::config::Config) -> Self {
         let notifications_handler = crate::notifications::NotificationsHandler::new();
 
-        // TODO: ugly
-        let mut sync_deadline: Option<Instant> = None;
-        let sync_timeout_duration = std::time::Duration::from_secs(config.sync_interval);
-
-        if sync_timeout_duration > std::time::Duration::ZERO {
-            sync_deadline = Some(Instant::now() + sync_timeout_duration);
-        }
+        let sync_deadline = next_sync_deadline(config.sync_interval);
 
         let db = match &config.email {
             Some(email) => Db::load_async(&config.server_name(), email)
@@ -149,10 +148,7 @@ impl Agent {
 
     pub async fn set_sync_timeout(&self) {
         *self.inner.sync_deadline.lock().await =
-            Some(Instant::now() + Duration::from_secs(self.inner.config.sync_interval));
-        // self.inner
-        //     .sync_timeout
-        //     .set(self.inner.sync_timeout_duration);
+            next_sync_deadline(self.inner.config.sync_interval);
     }
 
     pub async fn last_environment(
@@ -393,5 +389,26 @@ impl Agent {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn zero_sync_interval_stays_disabled() {
+        for (sync_interval, enabled) in [(0, false), (3600, true)] {
+            let agent = Agent::new(rbw::config::Config {
+                sync_interval,
+                ..Default::default()
+            })
+            .await;
+            assert_eq!(agent.inner.sync_deadline.lock().await.is_some(), enabled);
+
+            // this is what happens on every push notification
+            agent.set_sync_timeout().await;
+            assert_eq!(agent.inner.sync_deadline.lock().await.is_some(), enabled);
+        }
     }
 }
