@@ -357,6 +357,8 @@ struct CipherLoginUri {
     uri: Option<String>,
     #[serde(rename = "Match", alias = "match")]
     match_type: Option<UriMatchType>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -369,6 +371,8 @@ struct CipherLogin {
     totp: Option<String>,
     #[serde(rename = "Uris", alias = "uris")]
     uris: Option<Vec<CipherLoginUri>>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl From<CipherLogin> for EntryData {
@@ -417,10 +421,12 @@ impl TryFrom<EntryData> for CipherLogin {
                         .map(|s| CipherLoginUri {
                             uri: Some(s.uri.clone()),
                             match_type: s.match_type,
+                            extra: serde_json::Map::new(),
                         })
                         .collect(),
                 )
             },
+            extra: serde_json::Map::new(),
         })
     }
 }
@@ -517,6 +523,8 @@ struct CipherIdentity {
     passport_number: Option<String>,
     #[serde(rename = "Username", alias = "username")]
     username: Option<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl From<CipherIdentity> for EntryData {
@@ -588,6 +596,7 @@ impl TryFrom<EntryData> for CipherIdentity {
             license_number,
             passport_number,
             username,
+            extra: serde_json::Map::new(),
         })
     }
 }
@@ -668,6 +677,53 @@ struct CipherData {
     secure_note: Option<CipherSecureNote>,
     #[serde(alias = "SshKey", alias = "sshKey")]
     ssh_key: Option<CipherSshKey>,
+}
+
+impl CipherData {
+    /// Returns the unknown fields of the login or identity, and those of each uri.
+    fn take_extra(
+        &mut self,
+    ) -> (
+        serde_json::Map<String, serde_json::Value>,
+        Vec<serde_json::Map<String, serde_json::Value>>,
+    ) {
+        if let Some(login) = &mut self.login {
+            let mut extra = std::mem::take(&mut login.extra);
+            // Deprecated copy of the first uri, which the server would add as a new one
+            extra.remove("uri");
+            extra.remove("Uri");
+
+            let uris = login
+                .uris
+                .iter_mut()
+                .flatten()
+                // the others are discarded when converting to EntryData
+                .filter(|uri| uri.uri.is_some())
+                .map(|uri| std::mem::take(&mut uri.extra))
+                .collect();
+
+            (extra, uris)
+        } else if let Some(identity) = &mut self.identity {
+            (std::mem::take(&mut identity.extra), vec![])
+        } else {
+            Default::default()
+        }
+    }
+
+    fn set_extra(
+        &mut self,
+        extra: serde_json::Map<String, serde_json::Value>,
+        uris_extra: Vec<serde_json::Map<String, serde_json::Value>>,
+    ) {
+        if let Some(login) = &mut self.login {
+            login.extra = extra;
+            for (uri, extra) in login.uris.iter_mut().flatten().zip(uris_extra) {
+                uri.extra = extra;
+            }
+        } else if let Some(identity) = &mut self.identity {
+            identity.extra = extra;
+        }
+    }
 }
 
 impl From<EntryData> for CipherData {
@@ -862,10 +918,14 @@ struct SyncResCipher {
     key: Option<String>,
     #[serde(alias = "Reprompt")]
     reprompt: CipherRepromptType,
+    #[serde(default, alias = "Favorite")]
+    favorite: bool,
+    #[serde(alias = "ArchivedDate", alias = "archivedDate")]
+    archived_date: Option<String>,
 }
 
 impl SyncResCipher {
-    fn into_entry(self, folders: &[SyncResFolder]) -> Result<crate::db::Entry> {
+    fn into_entry(mut self, folders: &[SyncResFolder]) -> Result<crate::db::Entry> {
         if self.deleted_date.is_some() {
             return Err(Error::DeletedEntry);
         }
@@ -888,6 +948,8 @@ impl SyncResCipher {
             fields.into_iter().map(Into::into).collect()
         });
 
+        let (extra_data, extra_uris) = self.data.take_extra();
+
         Ok(crate::db::Entry {
             id: self.id,
             org_id: self.organization_id,
@@ -900,6 +962,12 @@ impl SyncResCipher {
             history,
             key: self.key,
             master_password_reprompt: self.reprompt,
+            extra: crate::db::ExtraFields {
+                favorite: self.favorite,
+                archived_date: self.archived_date,
+                data: extra_data,
+                uris: extra_uris,
+            },
         })
     }
 }
@@ -976,8 +1044,7 @@ struct CiphersPostReq {
     data: CipherData,
 }
 
-// TODO: The server replaces the whole cipher with this, so whatever is missing here may be lost.
-// Passkeys (login.fido2Credentials) and the favorite flag aren't stored in the db yet.
+// The server replaces the whole cipher with this, so whatever is missing here is lost.
 #[derive(Serialize, Debug)]
 struct CiphersPutReq {
     #[serde(rename = "type")]
@@ -993,24 +1060,32 @@ struct CiphersPutReq {
     fields: Vec<CipherDynamicField>,
     #[serde(rename = "passwordHistory")]
     password_history: Vec<CipherHistoryEntry>,
-    // these have to be sent back, or the server will reset them
     key: Option<String>,
     reprompt: CipherRepromptType,
+    favorite: bool,
+    #[serde(rename = "archivedDate")]
+    archived_date: Option<String>,
 }
 
 impl From<Entry> for CiphersPutReq {
     fn from(value: Entry) -> Self {
+        let ty = entry_data_type(&value.data);
+        let mut data: CipherData = value.data.into();
+        data.set_extra(value.extra.data, value.extra.uris);
+
         Self {
-            ty: entry_data_type(&value.data),
+            ty,
             folder_id: value.folder_id,
             organization_id: value.org_id,
             name: value.name,
             notes: value.notes,
-            data: value.data.into(),
+            data,
             fields: value.fields.into_iter().map(|f| f.into()).collect(),
             password_history: value.history.into_iter().map(|he| he.into()).collect(),
             key: value.key,
             reprompt: value.master_password_reprompt,
+            favorite: value.extra.favorite,
+            archived_date: value.extra.archived_date,
         }
     }
 }
@@ -1033,25 +1108,70 @@ struct FoldersRes {
 mod test {
     use super::*;
 
-    #[test]
-    fn test_edit_keeps_key_and_reprompt() {
-        let entry = Entry {
-            id: "id".to_string(),
-            org_id: None,
-            folder: None,
-            folder_id: None,
-            name: "name".to_string(),
-            data: EntryData::SecureNote,
-            fields: vec![],
-            notes: None,
-            history: vec![],
-            key: Some("entry key".to_string()),
-            master_password_reprompt: CipherRepromptType::Password,
-        };
+    /// Converts a synced cipher to an entry, as it is stored in the db, and then to an edit request.
+    fn roundtrip(cipher: serde_json::Value) -> serde_json::Value {
+        let cipher: SyncResCipher = serde_json::from_value(cipher).unwrap();
+        let entry = cipher.into_entry(&[]).unwrap();
 
-        let req = serde_json::to_value(CiphersPutReq::from(entry)).unwrap();
+        let entry = serde_json::to_string(&entry).unwrap();
+        let entry: Entry = serde_json::from_str(&entry).unwrap();
+
+        serde_json::to_value(CiphersPutReq::from(entry)).unwrap()
+    }
+
+    #[test]
+    fn test_edit_keeps_unused_login_fields() {
+        let passkeys = serde_json::json!([{"credentialId": "2.a|b|c", "counter": "2.d|e|f"}]);
+
+        let req = roundtrip(serde_json::json!({
+            "id": "id",
+            "name": "name",
+            "key": "entry key",
+            "reprompt": 1,
+            "favorite": true,
+            "archivedDate": "2026-01-01T00:00:00Z",
+            "login": {
+                "username": "user",
+                "password": "pw",
+                "uri": "uri 1",
+                "uris": [
+                    {"uri": null, "uriChecksum": "no uri"},
+                    {"uri": "uri 1", "match": 3, "uriChecksum": "sum 1"},
+                    {"uri": "uri 2", "match": null, "uriChecksum": "sum 2"},
+                ],
+                "autofillOnPageLoad": false,
+                "fido2Credentials": passkeys,
+            },
+        }));
 
         assert_eq!(req["key"], "entry key");
         assert_eq!(req["reprompt"], 1);
+        assert_eq!(req["favorite"], true);
+        assert_eq!(req["archivedDate"], "2026-01-01T00:00:00Z");
+        assert_eq!(req["login"]["Username"], "user");
+        assert_eq!(req["login"]["fido2Credentials"], passkeys);
+        assert_eq!(req["login"]["autofillOnPageLoad"], false);
+        assert_eq!(req["login"].get("uri"), None);
+        assert_eq!(
+            req["login"]["Uris"],
+            serde_json::json!([
+                {"Uri": "uri 1", "Match": 3, "uriChecksum": "sum 1"},
+                {"Uri": "uri 2", "Match": null, "uriChecksum": "sum 2"},
+            ])
+        );
+    }
+
+    #[test]
+    fn test_edit_keeps_unused_identity_fields() {
+        let req = roundtrip(serde_json::json!({
+            "id": "id",
+            "name": "name",
+            "reprompt": 0,
+            "identity": {"firstName": "first", "company": "company"},
+        }));
+
+        assert_eq!(req["identity"]["FirstName"], "first");
+        assert_eq!(req["identity"]["company"], "company");
+        assert_eq!(req["favorite"], false);
     }
 }

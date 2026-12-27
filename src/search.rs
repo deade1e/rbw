@@ -1491,6 +1491,7 @@ mod test {
             history: vec![],
             key: None,
             master_password_reprompt: crate::api::CipherRepromptType::None,
+            extra: crate::db::ExtraFields::default(),
         };
         let search_entry: SearchEntry = (&entry).into();
         (entry, search_entry)

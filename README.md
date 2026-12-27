@@ -206,12 +206,6 @@ mechanism on your bitwarden account to use rbw. It allows you to use rbw
 with a supported mechanism, and use other clients with you preferred
 2FA mechanism.
 
-### Known limitations
-
-`rbw` doesn't store the passkeys or the favorite flag of an entry, so
-`rbw edit` can't send them back to the server, which may then drop them. Avoid
-using `rbw edit` on entries with passkeys, and use another client instead.
-
 ## Related projects
 
 * [rofi-rbw](https://github.com/fdw/rofi-rbw): A rofi frontend for Bitwarden

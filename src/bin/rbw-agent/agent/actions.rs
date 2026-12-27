@@ -702,6 +702,10 @@ impl Agent {
             .await?;
         let id = dec_entry.id;
 
+        // The edit replaces the whole entry on the server, so start from its latest version, or
+        // changes made by other clients since the last sync would be lost.
+        self.sync(None).await?;
+
         let db = self.inner.db.read().await;
         let entry = db
             .entries
@@ -721,6 +725,11 @@ impl Agent {
                 } else {
                     Some(enc.encrypt_field(Some(&entry), password)?)
                 };
+                let now = humantime::format_rfc3339(std::time::SystemTime::now()).to_string();
+                entry
+                    .extra
+                    .data
+                    .insert("passwordRevisionDate".to_string(), now.clone().into());
                 if let EntryData::Login {
                     password: cur_pw, ..
                 } = &mut entry.data
@@ -730,10 +739,7 @@ impl Agent {
                             entry.history.insert(
                                 0,
                                 rbw::db::HistoryEntry {
-                                    last_used_date: format!(
-                                        "{}",
-                                        humantime::format_rfc3339(std::time::SystemTime::now())
-                                    ),
+                                    last_used_date: now,
                                     password: prev,
                                 },
                             );
@@ -1139,6 +1145,7 @@ mod test {
             history: vec![],
             key,
             master_password_reprompt: rbw::api::CipherRepromptType::None,
+            extra: rbw::db::ExtraFields::default(),
         }
     }
 

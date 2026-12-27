@@ -190,6 +190,24 @@ pub struct HistoryEntry {
     pub password: String,
 }
 
+/// Fields that rbw doesn't use, but that have to be sent back to the server when editing an entry,
+/// or they would be lost. They are kept as received, so they might be encrypted.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Default, Clone, Eq, PartialEq)]
+pub struct ExtraFields {
+    pub favorite: bool,
+    pub archived_date: Option<String>,
+    /// Unknown fields of the login or identity, like passkeys.
+    pub data: serde_json::Map<String, serde_json::Value>,
+    /// Unknown fields of each uri, in the same order as the uris of the entry.
+    pub uris: Vec<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl ExtraFields {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Eq, PartialEq)]
 pub struct Entry {
     pub id: String,
@@ -203,6 +221,8 @@ pub struct Entry {
     pub history: Vec<HistoryEntry>,
     pub key: Option<String>,
     pub master_password_reprompt: crate::api::CipherRepromptType,
+    #[serde(default, skip_serializing_if = "ExtraFields::is_empty")]
+    pub extra: ExtraFields,
 }
 
 // Most impl fn don't belong here. I am talking of display ones, but looking to relocate them
@@ -634,6 +654,7 @@ impl Entry {
             notes,
             history,
             master_password_reprompt: self.master_password_reprompt,
+            extra: ExtraFields::default(),
         })
     }
 
@@ -755,6 +776,7 @@ impl Entry {
             notes,
             history: self.history.clone(),
             master_password_reprompt: self.master_password_reprompt,
+            extra: ExtraFields::default(),
         })
     }
 
