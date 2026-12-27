@@ -584,7 +584,20 @@ impl Client {
         let res = ClientRequest::ExchangeRefreshToken(refresh_token)
             .req(self)
             .await?;
-        let res = Self::check_connect_token_res(res).await?;
+
+        let status = res.status();
+        if !status.is_success() {
+            let body = res.text().await.unwrap_or_default();
+            // Any other error could be temporary, and doesn't mean that the token is unusable
+            if is_invalid_grant(&body) {
+                return Err(Error::SessionExpired);
+            }
+            log::warn!("failed to refresh access token: {status}: {body}");
+            return Err(Error::RequestFailed {
+                status: status.as_u16(),
+            });
+        }
+
         let connect_res: ConnectRefreshTokenRes = res.json_with_path().await?;
         Ok((connect_res.access_token, connect_res.refresh_token))
     }
@@ -595,5 +608,24 @@ impl Client {
 
     pub(super) fn identity_url(&self, path: &str) -> String {
         format!("{}{}", self.identity_url, path)
+    }
+}
+
+/// Whether the response to a refresh request says that the refresh token expired or was revoked.
+fn is_invalid_grant(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| v["error"] == "invalid_grant")
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_is_invalid_grant() {
+        assert!(is_invalid_grant(r#"{"error":"invalid_grant"}"#));
+        assert!(!is_invalid_grant(r#"{"error":"invalid_client"}"#));
+        assert!(!is_invalid_grant(r#"{"message":"invalid_grant"}"#));
+        assert!(!is_invalid_grant("<html>Bad Gateway</html>"));
+        assert!(!is_invalid_grant(""));
     }
 }

@@ -302,6 +302,16 @@ impl Agent {
         sock: &mut crate::sock::Sock,
         environment: &rbw::protocol::Environment,
     ) -> anyhow::Result<()> {
+        // Logging in is only needed if there is nothing to unlock yet. Otherwise an expired session
+        // would prevent access to the local copy of the entries.
+        let needs_login = {
+            let db = self.inner.db.read().await;
+            db.needs_login() && !db.can_unlock()
+        };
+        if needs_login {
+            return self.login(sock, environment).await;
+        }
+
         self.unlock_state(environment).await?;
 
         respond_ack(sock).await?;
@@ -454,7 +464,7 @@ impl Agent {
             .await
             .access_token
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("failed to find access token in db"))?;
+            .ok_or_else(|| anyhow::anyhow!("not logged in, run `rbw login`"))?;
 
         match f(access_token.clone()).await {
             Err(Error::RequestUnauthorized) => {
@@ -483,11 +493,20 @@ impl Agent {
         let refresh_token =
             refresh_token.ok_or_else(|| anyhow::anyhow!("failed to find refresh token in db"))?;
 
-        let (access_token, refresh_token) = rbw::actions::exchange_refresh_token(&refresh_token)
-            .await
-            .context("failed to refresh access token")?;
+        let res = rbw::actions::exchange_refresh_token(&refresh_token).await;
 
         let mut db = self.inner.db.write().await;
+
+        // The tokens are useless now, forget them so that `rbw login` works. Make sure that they
+        // weren't replaced by a login in the meantime.
+        if matches!(res, Err(Error::SessionExpired))
+            && db.refresh_token.as_ref() == Some(&refresh_token)
+        {
+            db.clear_tokens();
+            db.save_async(&self.server_name(), self.email()?).await?;
+        }
+
+        let (access_token, refresh_token) = res.context("failed to refresh access token")?;
         db.update_tokens(access_token.clone(), refresh_token);
         db.save_async(&self.server_name(), self.email()?).await?;
 

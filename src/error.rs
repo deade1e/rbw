@@ -177,6 +177,9 @@ pub enum Error {
     #[error("api request unauthorized")]
     RequestUnauthorized,
 
+    #[error("session expired, run `rbw login` to log in again")]
+    SessionExpired,
+
     #[error("error making api request")]
     Reqwest { source: reqwest::Error },
 

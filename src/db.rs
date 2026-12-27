@@ -1095,6 +1095,12 @@ impl Db {
         }
     }
 
+    /// Requires a new login, but keeps the entries available offline.
+    pub fn clear_tokens(&mut self) {
+        self.access_token = None;
+        self.refresh_token = None;
+    }
+
     pub fn apply_session_parameters(&mut self, params: &SessionParameters) {
         self.access_token = Some(params.access_token.clone());
         self.refresh_token = Some(params.refresh_token.clone());
@@ -1179,6 +1185,11 @@ impl Db {
             || self.refresh_token.is_none()
             || self.crypto_params.is_none()
             || self.protected_key.is_none()
+    }
+
+    /// Whether the entries can be unlocked without contacting the server.
+    pub fn can_unlock(&self) -> bool {
+        self.crypto_params.is_some() && self.some_protected_keys().is_some()
     }
 
     pub fn protected_keys(&self) -> (&Option<String>, &Option<String>, &HashMap<String, String>) {

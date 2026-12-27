@@ -140,9 +140,15 @@ pub fn login() -> anyhow::Result<()> {
     crate::actions::login()
 }
 
+/// Only logs in if there is no local copy of the entries.
 pub fn unlock() -> anyhow::Result<()> {
     ensure_agent()?;
-    crate::actions::login()?;
+    crate::actions::unlock()
+}
+
+/// For commands that need the server.
+fn login_and_unlock() -> anyhow::Result<()> {
+    login()?;
     crate::actions::unlock()
 }
 
@@ -426,7 +432,7 @@ pub async fn add(
     folder: Option<&str>,
     password: Option<&str>,
 ) -> anyhow::Result<()> {
-    unlock()?;
+    login_and_unlock()?;
 
     let (password, notes) = match password {
         Some(password) => (Some(password.to_string()), None),
@@ -471,7 +477,7 @@ pub async fn edit(
         ignorecase,
     }: FindArgs,
 ) -> anyhow::Result<()> {
-    unlock()?;
+    login_and_unlock()?;
 
     let res = crate::actions::get(rbw::protocol::FindArgs {
         needle: needle.to_string(),
@@ -533,7 +539,7 @@ pub async fn remove(
         ignorecase,
     }: FindArgs,
 ) -> anyhow::Result<()> {
-    unlock()?;
+    login_and_unlock()?;
 
     crate::actions::remove(rbw::protocol::FindArgs {
         needle: needle.to_string(),
