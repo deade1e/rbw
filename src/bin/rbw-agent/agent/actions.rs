@@ -3,7 +3,7 @@ use std::{collections::HashMap, future::Future, sync::Arc};
 use anyhow::Context as _;
 use rbw::{
     actions::SessionParameters,
-    db::{Db, Decrypter, Encrypter, EntryData},
+    db::{Decrypter, Encrypter, EntryData},
     error::Error,
 };
 
@@ -328,24 +328,10 @@ impl Agent {
     }
 
     pub async fn sync(&self, sock: Option<&mut crate::sock::Sock>) -> anyhow::Result<()> {
-        // Sync is the only one that reads an updated copy of the db from disk
-        let db = Db::load_async(&self.server_name(), self.email()?).await?;
-        log::trace!("Read fresh db from disk");
-
-        let Some(access_token) = &db.access_token else {
-            anyhow::bail!("failed to find access token in db");
-        };
-
-        let Some(refresh_token) = &db.refresh_token else {
-            anyhow::bail!("failed to find refresh token in db");
-        };
-
-        log::trace!("Obtained access and refresh tokens");
-
-        let (access_token, (protected_key, protected_private_key, protected_org_keys, entries)) =
-            rbw::actions::sync(access_token, refresh_token)
-                .await
-                .context("failed to sync database from server")?;
+        let (protected_key, protected_private_key, protected_org_keys, entries) = self
+            .with_access_token(|token| async move { rbw::actions::sync(&token).await })
+            .await
+            .context("failed to sync database from server")?;
 
         log::trace!("Sync operation finished");
 
@@ -354,8 +340,6 @@ impl Agent {
             let mut db = self.inner.db.write().await;
 
             log::trace!("Opened cached db for write operation");
-
-            db.update_access_token(access_token);
 
             db.protected_key = Some(protected_key);
             db.protected_private_key = Some(protected_private_key);
@@ -459,62 +443,81 @@ impl Agent {
         Ok(LocalEncrypter { priv_key, org_keys })
     }
 
-    async fn update_token(&self, new_token: Option<String>) -> anyhow::Result<()> {
-        if let Some(new_token) = new_token {
-            let mut db = self.inner.db.write().await;
-            if db.update_access_token(Some(new_token)) {
-                db.save_async(&self.server_name(), self.email()?).await?;
+    /// Runs `f` with the current access token. If the server rejects it, refreshes the tokens and
+    /// tries once more. New tokens are saved before retrying, so that they aren't lost if the
+    /// second attempt fails.
+    async fn with_access_token<F, Fut, T>(&self, f: F) -> anyhow::Result<T>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = std::result::Result<T, Error>>,
+    {
+        let access_token = self
+            .inner
+            .db
+            .read()
+            .await
+            .access_token
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("failed to find access token in db"))?;
+
+        match f(access_token.clone()).await {
+            Err(Error::RequestUnauthorized) => {
+                let access_token = self.refresh_tokens(&access_token).await?;
+                Ok(f(access_token).await?)
+            }
+            res => Ok(res?),
+        }
+    }
+
+    async fn refresh_tokens(&self, rejected_access_token: &str) -> anyhow::Result<String> {
+        let _refresh_guard = self.inner.token_refresh.lock().await;
+
+        let (access_token, refresh_token) = {
+            let db = self.inner.db.read().await;
+            (db.access_token.clone(), db.refresh_token.clone())
+        };
+
+        // Another request might have refreshed the tokens while we were waiting
+        if let Some(access_token) = access_token {
+            if access_token != rejected_access_token {
+                return Ok(access_token);
             }
         }
-        Ok(())
+
+        let refresh_token =
+            refresh_token.ok_or_else(|| anyhow::anyhow!("failed to find refresh token in db"))?;
+
+        let (access_token, refresh_token) = rbw::actions::exchange_refresh_token(&refresh_token)
+            .await
+            .context("failed to refresh access token")?;
+
+        let mut db = self.inner.db.write().await;
+        db.update_tokens(access_token.clone(), refresh_token);
+        db.save_async(&self.server_name(), self.email()?).await?;
+
+        Ok(access_token)
     }
 
     async fn find_or_create_folder(&self, folder: &str) -> anyhow::Result<String> {
-        let db = self.inner.db.read().await;
-        let access_token = db
-            .access_token
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no access token"))?;
-        let refresh_token = db
-            .refresh_token
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no refresh token"))?;
-        let (new_access_token, folders) =
-            rbw::actions::list_folders(access_token, refresh_token).await?;
-        drop(db);
-        self.update_token(new_access_token).await?;
+        let folders = self
+            .with_access_token(|token| async move { rbw::actions::list_folders(&token).await })
+            .await?;
 
         let mut dec = self.decrypter().await?;
 
-        let mut folder_id = None;
         for (id, name) in folders {
-            let decrypted_name = dec.decrypt_field(None, &name)?;
-            if decrypted_name == folder {
-                folder_id = Some(id);
-                break;
+            if dec.decrypt_field(None, &name)? == folder {
+                return Ok(id);
             }
         }
 
-        if let Some(folder_id) = folder_id {
-            Ok(folder_id)
-        } else {
-            let db = self.inner.db.read().await;
-            let access_token = db
-                .access_token
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("no access token"))?;
-            let refresh_token = db
-                .refresh_token
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("no refresh token"))?;
-            let mut enc = self.encrypter().await?;
-            let enc_folder = enc.encrypt_field(None, folder)?;
-            let (new_access_token, id) =
-                rbw::actions::create_folder(access_token, refresh_token, &enc_folder).await?;
-            drop(db);
-            self.update_token(new_access_token).await?;
-            Ok(id)
-        }
+        let mut enc = self.encrypter().await?;
+        let enc_folder = &enc.encrypt_field(None, folder)?;
+
+        self.with_access_token(|token| async move {
+            rbw::actions::create_folder(&token, enc_folder).await
+        })
+        .await
     }
 
     pub async fn get(
@@ -648,31 +651,18 @@ impl Agent {
             None => None,
         };
 
-        let db = self.inner.db.read().await;
-        let access_token = db
-            .access_token
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no access token"))?;
-        let refresh_token = db
-            .refresh_token
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no refresh token"))?;
-        let (new_access_token, ()) = rbw::actions::add(
-            access_token,
-            refresh_token,
-            &name,
-            &rbw::db::EntryData::Login {
-                username,
-                password,
-                uris,
-                totp: None,
-            },
-            notes.as_deref(),
-            folder_id.as_deref(),
-        )
+        let data = rbw::db::EntryData::Login {
+            username,
+            password,
+            uris,
+            totp: None,
+        };
+        let (name, data) = (&name, &data);
+        let (notes, folder_id) = (notes.as_deref(), folder_id.as_deref());
+        self.with_access_token(|token| async move {
+            rbw::actions::add(&token, name, data, notes, folder_id).await
+        })
         .await?;
-        drop(db);
-        self.update_token(new_access_token).await?;
         self.sync(Some(sock)).await
     }
 
@@ -747,19 +737,9 @@ impl Agent {
             }
         }
 
-        let db = self.inner.db.read().await;
-        let access_token = db
-            .access_token
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no access token"))?;
-        let refresh_token = db
-            .refresh_token
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no refresh token"))?;
-        let (new_access_token, ()) =
-            rbw::actions::edit(access_token, refresh_token, &entry).await?;
-        drop(db);
-        self.update_token(new_access_token).await?;
+        let entry = &entry;
+        self.with_access_token(|token| async move { rbw::actions::edit(&token, entry).await })
+            .await?;
         self.sync(Some(sock)).await
     }
 
@@ -778,19 +758,9 @@ impl Agent {
             rbw::search::find_entry(decrypted_entries, find)?.id
         };
 
-        let db = self.inner.db.read().await;
-        let access_token = db
-            .access_token
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no access token"))?;
-        let refresh_token = db
-            .refresh_token
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no refresh token"))?;
-        let (new_access_token, ()) =
-            rbw::actions::remove(access_token, refresh_token, &entry_id).await?;
-        drop(db);
-        self.update_token(new_access_token).await?;
+        let entry_id = &entry_id;
+        self.with_access_token(|token| async move { rbw::actions::remove(&token, entry_id).await })
+            .await?;
         self.sync(Some(sock)).await
     }
 

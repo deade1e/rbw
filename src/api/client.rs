@@ -577,20 +577,16 @@ impl Client {
         Ok(folders_res.id)
     }
 
-    pub async fn exchange_refresh_token(&self, refresh_token: &str) -> Result<String> {
+    pub async fn exchange_refresh_token(
+        &self,
+        refresh_token: &str,
+    ) -> Result<(String, Option<String>)> {
         let res = ClientRequest::ExchangeRefreshToken(refresh_token)
             .req(self)
             .await?;
+        let res = Self::check_connect_token_res(res).await?;
         let connect_res: ConnectRefreshTokenRes = res.json_with_path().await?;
-        Ok(connect_res.access_token)
-    }
-
-    pub async fn exchange_refresh_token_async(&self, refresh_token: &str) -> Result<String> {
-        let res = ClientRequest::ExchangeRefreshToken(refresh_token)
-            .req(self)
-            .await?;
-        let connect_res: ConnectRefreshTokenRes = res.json_with_path().await?;
-        Ok(connect_res.access_token)
+        Ok((connect_res.access_token, connect_res.refresh_token))
     }
 
     pub(super) fn api_url(&self, path: &str) -> String {

@@ -111,24 +111,6 @@ pub fn unlock<S: std::hash::BuildHasher>(
 // TODO: This return type could be a struct, like SyncCredentials?
 pub async fn sync(
     access_token: &str,
-    refresh_token: &str,
-) -> Result<(
-    Option<String>,
-    (
-        String,
-        String,
-        std::collections::HashMap<String, String>,
-        Vec<crate::db::Entry>,
-    ),
-)> {
-    with_exchange_refresh_token_async(access_token, refresh_token, |token| async move {
-        sync_once(&token).await
-    })
-    .await
-}
-
-async fn sync_once(
-    access_token: &str,
 ) -> Result<(
     String,
     String,
@@ -140,20 +122,6 @@ async fn sync_once(
 }
 
 pub async fn add(
-    access_token: &str,
-    refresh_token: &str,
-    name: &str,
-    data: &crate::db::EntryData,
-    notes: Option<&str>,
-    folder_id: Option<&str>,
-) -> Result<(Option<String>, ())> {
-    with_exchange_refresh_token_async(access_token, refresh_token, |token| async move {
-        add_once(&token, name, data, notes, folder_id).await
-    })
-    .await
-}
-
-async fn add_once(
     access_token: &str,
     name: &str,
     data: &crate::db::EntryData,
@@ -167,93 +135,31 @@ async fn add_once(
     Ok(())
 }
 
-async fn edit_once(access_token: &str, entry: &crate::db::Entry) -> Result<()> {
+pub async fn edit(access_token: &str, entry: &Entry) -> Result<()> {
     let (client, _) = api_client_async().await?;
     client.edit(access_token, entry).await
 }
 
-pub async fn edit(
-    access_token: &str,
-    refresh_token: &str,
-    entry: &Entry,
-) -> Result<(Option<String>, ())> {
-    with_exchange_refresh_token_async(access_token, refresh_token, |token| async move {
-        edit_once(&token, entry).await
-    })
-    .await
-}
-
-pub async fn remove(
-    access_token: &str,
-    refresh_token: &str,
-    id: &str,
-) -> Result<(Option<String>, ())> {
-    with_exchange_refresh_token_async(access_token, refresh_token, |token| async move {
-        remove_once(&token, id).await
-    })
-    .await
-}
-
-async fn remove_once(access_token: &str, id: &str) -> Result<()> {
+pub async fn remove(access_token: &str, id: &str) -> Result<()> {
     let (client, _) = api_client_async().await?;
     client.remove(access_token, id).await?;
     Ok(())
 }
 
-pub async fn list_folders(
-    access_token: &str,
-    refresh_token: &str,
-) -> Result<(Option<String>, Vec<(String, String)>)> {
-    with_exchange_refresh_token_async(access_token, refresh_token, |token| async move {
-        list_folders_once(&token).await
-    })
-    .await
-}
-
-async fn list_folders_once(access_token: &str) -> Result<Vec<(String, String)>> {
+pub async fn list_folders(access_token: &str) -> Result<Vec<(String, String)>> {
     let (client, _) = api_client_async().await?;
     client.folders(access_token).await
 }
 
-pub async fn create_folder(
-    access_token: &str,
-    refresh_token: &str,
-    name: &str,
-) -> Result<(Option<String>, String)> {
-    with_exchange_refresh_token_async(access_token, refresh_token, |token| async move {
-        create_folder_once(&token, name).await
-    })
-    .await
-}
-
-async fn create_folder_once(access_token: &str, name: &str) -> Result<String> {
+pub async fn create_folder(access_token: &str, name: &str) -> Result<String> {
     let (client, _) = api_client_async().await?;
     client.create_folder(access_token, name).await
 }
 
-async fn with_exchange_refresh_token_async<F, Fut, T>(
-    access_token: &str,
-    refresh_token: &str,
-    mut f: F,
-) -> Result<(Option<String>, T)>
-where
-    F: FnMut(String) -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
-{
-    match f(access_token.to_string()).await {
-        Ok(t) => Ok((None, t)),
-        Err(Error::RequestUnauthorized) => {
-            let access_token = exchange_refresh_token_async(refresh_token).await?;
-            let t = f(access_token.clone()).await?;
-            Ok((Some(access_token), t))
-        }
-        Err(e) => Err(e),
-    }
-}
-
-async fn exchange_refresh_token_async(refresh_token: &str) -> Result<String> {
+/// Returns the new access token and, if the server rotated it, the new refresh token.
+pub async fn exchange_refresh_token(refresh_token: &str) -> Result<(String, Option<String>)> {
     let (client, _) = api_client_async().await?;
-    client.exchange_refresh_token_async(refresh_token).await
+    client.exchange_refresh_token(refresh_token).await
 }
 
 async fn api_client_async() -> Result<(crate::api::client::Client, crate::config::Config)> {

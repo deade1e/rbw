@@ -25,6 +25,8 @@ struct InnerAgent {
     pub run_notify: Notify,
     config: rbw::config::Config,
     pub db: RwLock<Db>,
+    // held while exchanging the refresh token, as it may be single use
+    token_refresh: Mutex<()>,
     pub decrypted_entries: RwLock<Option<Vec<rbw::db::Entry>>>,
 
     // this is stored here specifically for the use of the ssh agent, because
@@ -77,6 +79,7 @@ impl Agent {
                 run_notify: Notify::new(),
                 config,
                 db: RwLock::new(db),
+                token_refresh: Mutex::new(()),
                 decrypted_entries: RwLock::new(None),
                 last_environment: RwLock::new(rbw::protocol::Environment::default()),
 

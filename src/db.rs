@@ -1085,12 +1085,11 @@ impl Db {
         Ok(slf)
     }
 
-    pub fn update_access_token(&mut self, access_token: Option<String>) -> bool {
-        if let Some(access_token) = access_token {
-            self.access_token = Some(access_token);
-            true
-        } else {
-            false
+    /// Servers may rotate the refresh token, in which case the old one stops working.
+    pub fn update_tokens(&mut self, access_token: String, refresh_token: Option<String>) {
+        self.access_token = Some(access_token);
+        if let Some(refresh_token) = refresh_token {
+            self.refresh_token = Some(refresh_token);
         }
     }
 
