@@ -294,8 +294,10 @@ impl Entry {
         let ftype: FieldType = field_key.into();
 
         if let FieldType::Custom(field_key) = ftype {
-            if let Some(value) = self.custom_fields().remove(&field_key) {
-                value.into_iter().for_each(|i| ret.push(i));
+            ret = self.custom_field_values(|name| name == field_key);
+            if ret.is_empty() {
+                let field_key = field_key.to_lowercase();
+                ret = self.custom_field_values(|name| name.to_lowercase() == field_key);
             }
         } else {
             if let Some(value) = self.static_fields().remove(&ftype) {
@@ -432,6 +434,14 @@ impl Entry {
         ins(FieldType::Notes, &self.notes);
 
         map
+    }
+
+    fn custom_field_values(&self, matches: impl Fn(&str) -> bool) -> Vec<String> {
+        self.fields
+            .iter()
+            .filter(|f| f.name.as_deref().is_some_and(&matches))
+            .filter_map(|f| f.value.clone())
+            .collect()
     }
 
     pub fn custom_fields(&self) -> HashMap<String, Vec<String>> {
@@ -1229,5 +1239,43 @@ impl Db {
             (Some(key), Some(priv_key), org_keys) => Some((key, priv_key, org_keys)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_custom_field_ignores_case() {
+        let field = |name: &str, value: &str| DynamicField {
+            ty: None,
+            name: Some(name.to_string()),
+            value: Some(value.to_string()),
+            linked_id: None,
+        };
+        let entry = Entry {
+            id: String::new(),
+            org_id: None,
+            folder: None,
+            folder_id: None,
+            name: String::new(),
+            data: EntryData::SecureNote,
+            fields: vec![field("API Key", "1"), field("pin", "2"), field("PIN", "3")],
+            notes: None,
+            history: vec![],
+            key: None,
+            master_password_reprompt: crate::api::CipherRepromptType::None,
+            extra: ExtraFields::default(),
+        };
+        let get = |name| entry.get_field(name, |_| unreachable!());
+
+        assert_eq!(get("API Key"), ["1"]);
+        assert_eq!(get("api key"), ["1"]);
+        // an exact match wins
+        assert_eq!(get("pin"), ["2"]);
+        assert_eq!(get("PIN"), ["3"]);
+        assert_eq!(get("Pin"), ["2", "3"]);
+        assert!(get("other").is_empty());
     }
 }

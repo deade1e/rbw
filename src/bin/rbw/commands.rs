@@ -166,7 +166,7 @@ pub fn sync() -> anyhow::Result<()> {
 }
 
 pub fn display_entry_field(entry: &rbw::db::Entry, desc: &str, field: &str) {
-    let fields = entry.get_field(&field.to_lowercase(), rbw::totp::generate_totp);
+    let fields = entry.get_field(field, rbw::totp::generate_totp);
     if fields.is_empty() {
         // TODO: This is not 100% compatible text output with the project before refactor.
         eprintln!("entry for '{desc}' had no {field} field");
