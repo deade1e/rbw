@@ -525,7 +525,7 @@ impl Entry {
     pub fn _decrypt(&self, decrypter: &mut impl Decrypter) -> Result<Entry> {
         // folder name should always be decrypted with the local key because
         // folders are local to a specific user's vault, not the organization
-        let folder = self.decrypt_optstring(&self.folder, decrypter)?;
+        let folder = decrypter.decrypt_optfield(None, &self.folder.as_deref())?;
 
         let fields = self.decrypt_custom_fields(decrypter)?;
 
@@ -641,7 +641,9 @@ impl Entry {
     /// secrets, SSH private keys, identity SSN/passport/license, and history
     /// as encrypted cipherstrings (not None).
     pub fn decrypt_non_sensitive(&self, decrypter: &mut impl Decrypter) -> Result<Entry> {
-        let folder = self.decrypt_optstring(&self.folder, decrypter)?;
+        // folder name should always be decrypted with the local key because
+        // folders are local to a specific user's vault, not the organization
+        let folder = decrypter.decrypt_optfield(None, &self.folder.as_deref())?;
         let notes = self.decrypt_optstring(&self.notes, decrypter)?;
 
         let fields: Vec<DynamicField> = self

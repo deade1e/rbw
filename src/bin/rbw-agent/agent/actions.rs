@@ -399,11 +399,7 @@ impl Agent {
     async fn refresh_decrypted_entries(&self) -> anyhow::Result<()> {
         let db = self.inner.db.read().await;
         let mut dec = self.decrypter().await?;
-        let mut decrypted = Vec::with_capacity(db.entries.len());
-
-        for entry in &db.entries {
-            decrypted.push(entry.decrypt_non_sensitive(&mut dec)?);
-        }
+        let decrypted = decrypt_entries(&db.entries, &mut dec);
 
         drop(db);
 
@@ -902,11 +898,10 @@ impl Agent {
                 ..
             } = &entry.data
             {
-                pubkeys.push(
-                    entry
-                        .decrypt_string(pubkey, &mut dec)
-                        .map_err(anyhow::Error::new)?,
-                );
+                match entry.decrypt_string(pubkey, &mut dec) {
+                    Ok(pubkey) => pubkeys.push(pubkey),
+                    Err(e) => log::warn!("skipping ssh key {}: {e}", entry.id),
+                }
             }
         }
 
@@ -953,9 +948,13 @@ impl Agent {
                 ..
             } = &entry.data
             {
-                entry
-                    .decrypt_string(pubkey, &mut dec)
-                    .map_err(anyhow::Error::new)?
+                match entry.decrypt_string(pubkey, &mut dec) {
+                    Ok(pubkey) => pubkey,
+                    Err(e) => {
+                        log::warn!("skipping ssh key {}: {e}", entry.id);
+                        continue;
+                    }
+                }
             } else {
                 continue;
             };
@@ -1012,6 +1011,19 @@ impl Agent {
             .err()
             .map_or_else(|| Ok(()), |err| Err(anyhow::anyhow!(err.to_string())))
     }
+}
+
+/// Entries that can't be decrypted are skipped, so that they don't make the others unavailable.
+fn decrypt_entries(entries: &[rbw::db::Entry], dec: &mut LocalDecrypter) -> Vec<rbw::db::Entry> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .decrypt_non_sensitive(dec)
+                .inspect_err(|e| log::warn!("skipping entry {}: {e}", entry.id))
+                .ok()
+        })
+        .collect()
 }
 
 /// Returns the keys that protect the fields of `entry`: its own key if it has one, otherwise the
@@ -1094,11 +1106,8 @@ mod test {
         Keys::new(LockedVec::from_slice(&[b; 64]))
     }
 
-    /// Encrypts with LocalEncrypter, then checks that the result is readable by LocalDecrypter and
-    /// was encrypted with exactly the `expected` keys.
-    #[track_caller]
-    fn check(org_id: Option<&str>, key: Option<String>, expected: &Keys) {
-        let entry = rbw::db::Entry {
+    fn make_entry(org_id: Option<&str>, key: Option<String>) -> rbw::db::Entry {
+        rbw::db::Entry {
             id: "id".to_string(),
             org_id: org_id.map(ToString::to_string),
             folder: None,
@@ -1110,14 +1119,27 @@ mod test {
             history: vec![],
             key,
             master_password_reprompt: rbw::api::CipherRepromptType::None,
-        };
+        }
+    }
+
+    fn crypters() -> (LocalEncrypter, LocalDecrypter) {
         let priv_key = Arc::new(keys(1));
         let org_keys = HashMap::from([("org".to_string(), Arc::new(keys(2)))]);
-        let mut enc = LocalEncrypter {
-            priv_key: priv_key.clone(),
-            org_keys: org_keys.clone(),
-        };
-        let mut dec = LocalDecrypter { priv_key, org_keys };
+        (
+            LocalEncrypter {
+                priv_key: priv_key.clone(),
+                org_keys: org_keys.clone(),
+            },
+            LocalDecrypter { priv_key, org_keys },
+        )
+    }
+
+    /// Encrypts with LocalEncrypter, then checks that the result is readable by LocalDecrypter and
+    /// was encrypted with exactly the `expected` keys.
+    #[track_caller]
+    fn check(org_id: Option<&str>, key: Option<String>, expected: &Keys) {
+        let entry = make_entry(org_id, key);
+        let (mut enc, mut dec) = crypters();
 
         let field = enc.encrypt_field(Some(&entry), "secret").unwrap();
 
@@ -1147,5 +1169,43 @@ mod test {
     fn test_encrypt_with_entry_key() {
         check(None, wrap_entry_key(&keys(1)), &keys(3));
         check(Some("org"), wrap_entry_key(&keys(2)), &keys(3));
+    }
+
+    #[test]
+    fn test_folder_uses_user_key() {
+        let (mut enc, mut dec) = crypters();
+
+        for (org_id, key) in [
+            (None, None),
+            (None, wrap_entry_key(&keys(1))),
+            (Some("org"), None),
+            (Some("org"), wrap_entry_key(&keys(2))),
+        ] {
+            let mut entry = make_entry(org_id, key);
+            entry.name = enc.encrypt_field(Some(&entry), "name").unwrap();
+            entry.folder = Some(enc.encrypt_field(None, "folder").unwrap());
+
+            let decrypted = entry.decrypt_non_sensitive(&mut dec).unwrap();
+
+            assert_eq!(decrypted.name, "name");
+            assert_eq!(decrypted.folder.as_deref(), Some("folder"));
+        }
+    }
+
+    #[test]
+    fn test_undecryptable_entries_are_skipped() {
+        let (mut enc, mut dec) = crypters();
+
+        let mut good = make_entry(None, None);
+        good.name = enc.encrypt_field(None, "good").unwrap();
+        let mut wrong_key = good.clone();
+        wrong_key.key = wrap_entry_key(&keys(9));
+        let mut unknown_org = good.clone();
+        unknown_org.org_id = Some("unknown".to_string());
+
+        let decrypted = decrypt_entries(&[wrong_key, good, unknown_org], &mut dec);
+
+        assert_eq!(decrypted.len(), 1);
+        assert_eq!(decrypted[0].name, "good");
     }
 }
