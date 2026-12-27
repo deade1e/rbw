@@ -414,6 +414,26 @@ fn parse_editor(contents: &str) -> (Option<String>, Option<String>) {
     (password, notes)
 }
 
+/// Returns the new password and notes, where None means unchanged and an empty string means
+/// removed. Nothing changes if the edited file is completely empty.
+fn edited_fields(original: &str, edited: &str) -> (Option<String>, Option<String>) {
+    if edited.is_empty() {
+        return (None, None);
+    }
+
+    // The original contents are parsed too, as they might not survive the parsing unchanged. For
+    // example, notes can have lines with a leading #, which must not count as removed.
+    let (orig_password, orig_notes) = parse_editor(original);
+    let (password, notes) = parse_editor(edited);
+
+    let changed = |orig: Option<String>, new: Option<String>| {
+        let new = new.unwrap_or_default();
+        (new != orig.unwrap_or_default()).then_some(new)
+    };
+
+    (changed(orig_password, password), changed(orig_notes, notes))
+}
+
 const HELP_PW: &str = r"
 # The first line of this file will be the password, and the remainder of the
 # file (after any blank lines after the password) will be stored as a note.
@@ -508,16 +528,7 @@ pub async fn edit(
         (dec_notes, HELP_NOTES)
     };
 
-    let (dec_password, dec_notes) = parse_editor(&rbw::edit::edit(&contents, help)?);
-
-    let orig_password = match &entry.data {
-        EntryData::Login { password, .. } => password.clone(),
-        _ => None,
-    };
-    let password_changed = dec_password != orig_password;
-
-    let orig_notes = entry.notes.clone();
-    let notes_changed = dec_notes != orig_notes;
+    let (password, notes) = edited_fields(&contents, &rbw::edit::edit(&contents, help)?);
 
     crate::actions::edit(
         rbw::protocol::FindArgs {
@@ -526,8 +537,8 @@ pub async fn edit(
             folder,
             ignorecase,
         },
-        if password_changed { dec_password } else { None },
-        if notes_changed { dec_notes } else { None },
+        password,
+        notes,
     )
 }
 
@@ -660,4 +671,47 @@ fn version_or_quit() -> anyhow::Result<u32> {
     crate::actions::version().inspect_err(|_| {
         let _ = crate::actions::quit();
     })
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[track_caller]
+    fn check(original: &str, edited: &str, password: Option<&str>, notes: Option<&str>) {
+        assert_eq!(
+            edited_fields(original, edited),
+            (
+                password.map(ToString::to_string),
+                notes.map(ToString::to_string)
+            )
+        );
+    }
+
+    #[test]
+    fn test_edited_fields() {
+        let original = "pw\n\nsome\nnotes\n";
+
+        check(original, &format!("{original}{HELP_PW}"), None, None);
+        check(original, "new\n\nsome\nnotes\n", Some("new"), None);
+        check(original, "pw\n\nother\n", None, Some("other"));
+        check(original, &format!("pw\n{HELP_PW}"), None, Some(""));
+        check(original, "\n\nsome\nnotes\n", Some(""), None);
+        check(original, "", None, None);
+        check("pw\n", "pw\n\nadded\n", None, Some("added"));
+    }
+
+    #[test]
+    fn test_edited_fields_only_notes() {
+        let original = "\nsome notes\n";
+
+        check(original, &format!("{original}{HELP_NOTES}"), None, None);
+        check(original, HELP_NOTES, None, Some(""));
+        check(original, "\nother\n", None, Some("other"));
+    }
+
+    #[test]
+    fn test_edited_fields_keeps_unedited_comments() {
+        check("pw\n\n# title\n", "new\n\n# title\n", Some("new"), None);
+    }
 }
